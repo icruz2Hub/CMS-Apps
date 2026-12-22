@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from datetime import date, datetime, time
+from decimal import Decimal, InvalidOperation
 
 import pyodbc
 import xlrd
@@ -70,6 +72,97 @@ def norm_value(value) -> str:
     return "" if value is None else str(value).strip().casefold()
 
 
+def is_date_field(field: str) -> bool:
+    name = field.strip().lower()
+    return "date" in name or name in {"dob", "dod"}
+
+
+def is_amount_field(field: str) -> bool:
+    name = field.strip().lower()
+    return "amt" in name or "amount" in name
+
+
+def parse_date_value(value) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip() if value is not None else ""
+    for date_format in (
+        "%Y%m%d",
+        "%Y-%m-%d",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%m/%d/%Y",
+        "%m/%d/%Y %H:%M:%S",
+        "%m-%d-%Y",
+    ):
+        try:
+            return datetime.strptime(text, date_format).date()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_amount_value(value) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value
+    text = str(value).strip().replace(",", "")
+    if not text:
+        return None
+    if text.startswith("(") and text.endswith(")"):
+        text = "-" + text[1:-1]
+    elif text.endswith("-"):
+        text = "-" + text[:-1]
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def convert_bfile_value(value, db_value, field: str):
+    if value in (None, ""):
+        return value
+    if is_date_field(field):
+        parsed_date = parse_date_value(value)
+        if parsed_date is None:
+            return value
+        if isinstance(db_value, datetime):
+            return datetime.combine(parsed_date, time.min)
+        if isinstance(db_value, date):
+            return parsed_date
+        if isinstance(db_value, str):
+            db_text = db_value.strip()
+            for date_format in (
+                "%Y%m%d",
+                "%Y-%m-%d",
+                "%Y-%m-%d %H:%M:%S",
+                "%Y-%m-%d %H:%M:%S.%f",
+                "%m/%d/%Y",
+                "%m/%d/%Y %H:%M:%S",
+                "%m-%d-%Y",
+            ):
+                try:
+                    datetime.strptime(db_text, date_format)
+                    return parsed_date.strftime(date_format)
+                except ValueError:
+                    continue
+        return datetime.combine(parsed_date, time.min)
+    if is_amount_field(field):
+        amount = parse_amount_value(value)
+        if amount is None:
+            return value
+        if isinstance(db_value, str):
+            db_amount = parse_amount_value(db_value)
+            if db_amount is not None:
+                scale = max(0, -db_amount.as_tuple().exponent)
+                return f"{amount:.{scale}f}"
+        return amount
+    return value
+
+
 def select_db_result(
     results: list[tuple],
     parsed_row: tuple,
@@ -113,12 +206,22 @@ def select_db_result(
     return None, "ambiguous" if candidates else "no-key-match"
 
 
-def values_match(bfile_val, db_val) -> str:
+def values_match(bfile_val, db_val, field: str = "") -> str:
     """Compare a ParsedBFile value against a Query value -> 'Matched' / 'Not Matched'.
 
-    Both sides are normalized to a stripped string (None -> '') and compared
-    case-insensitively, so trailing spaces / casing don't cause false mismatches.
+    Date and amount fields are compared as typed values; other fields are compared
+    as stripped, case-insensitive strings.
     """
+    if is_date_field(field):
+        a = parse_date_value(bfile_val)
+        b = parse_date_value(db_val)
+        if a is not None and b is not None:
+            return "Matched" if a == b else "Not Matched"
+    elif is_amount_field(field):
+        a = parse_amount_value(bfile_val)
+        b = parse_amount_value(db_val)
+        if a is not None and b is not None:
+            return "Matched" if a == b else "Not Matched"
     a = "" if bfile_val is None else str(bfile_val).strip()
     b = "" if db_val is None else str(db_val).strip()
     return "Matched" if a.casefold() == b.casefold() else "Not Matched"
@@ -319,15 +422,27 @@ def main() -> int:
         # Each entry: (source_label, header_name, kind, ref). `ref` is a column index for
         # bfile/db, or a (bfile_index, db_index) tuple for the compare column.
         plan: list = [("Lookup", "debtorid", "debtorid", None)]
+        bfile_value_formats: dict[int, tuple[int | None, int | None, str]] = {}
         for field, db_col in pairs:
             bfile_ref = pindex.get(field)
+            bfile_output_col = len(plan)
             plan.append(("ParsedBFile", field, "bfile", bfile_ref))
+            db_ref = None
+            db_output_col = None
             if db_col:
                 db_ref = db_index.get(norm_col(db_col))
+                db_output_col = len(plan)
                 plan.append(("Query", db_col, "db", db_ref))
-                plan.append(("Compare", f"{field} vs {db_col}", "cmp", (bfile_ref, db_ref)))
+                plan.append(("Compare", f"{field} vs {db_col}", "cmp", (bfile_ref, db_ref, field)))
                 if norm_col(db_col) not in db_index:
                     print(f"    ! {tab}: mapping DB column {db_col!r} not found in query result")
+            if db_col and (is_date_field(field) or is_amount_field(field)):
+                bfile_value_formats[bfile_output_col] = (db_ref, db_output_col, field)
+        number_format_pairs = [
+            (bfile_col, db_output_col)
+            for bfile_col, (_db_ref, db_output_col, _field) in bfile_value_formats.items()
+            if db_output_col is not None
+        ]
 
         ws_out = out_wb.create_sheet(title=tab)
         ws_out.append([p[0] for p in plan])   # row 1: source label (ParsedBFile / Query)
@@ -396,17 +511,28 @@ def main() -> int:
                 return None
 
             out_row = []
-            for _src, _name, kind, ref in plan:
+            for output_col, (_src, _name, kind, ref) in enumerate(plan):
                 if kind == "debtorid":
                     out_row.append(debtorid)
                 elif kind == "bfile":
-                    out_row.append(bfile_value(ref))
+                    value = bfile_value(ref)
+                    format_info = bfile_value_formats.get(output_col)
+                    if format_info is not None:
+                        db_ref, _db_output_col, field = format_info
+                        value = convert_bfile_value(value, db_value(db_ref), field)
+                    out_row.append(value)
                 elif kind == "db":
                     out_row.append(db_value(ref))
                 else:  # cmp
-                    b_ref, d_ref = ref
-                    out_row.append(values_match(bfile_value(b_ref), db_value(d_ref)))
+                    b_ref, d_ref, field = ref
+                    out_row.append(values_match(bfile_value(b_ref), db_value(d_ref), field))
             ws_out.append(out_row)
+            output_row = ws_out.max_row
+            for bfile_col, db_output_col in number_format_pairs:
+                bfile_cell = ws_out.cell(output_row, bfile_col + 1)
+                db_cell = ws_out.cell(output_row, db_output_col + 1)
+                if bfile_cell.value is not None and db_cell.value is not None:
+                    bfile_cell.number_format = db_cell.number_format
 
         note = "no query tab" if not query else f"{matched}/{len(data_rows)} rows matched a unique DB result"
         print(f"  {tab}: {len(data_rows)} parsed rows, {len(pairs)} mapped fields -> {note}")

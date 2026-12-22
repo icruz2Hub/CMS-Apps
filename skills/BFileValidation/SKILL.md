@@ -130,6 +130,9 @@ C:\Automation\B-File\
    query-row match, leave the query side blank and report it.
 5. Write, per tab, each ParsedBFile column **side-by-side** with the query column named
    in BFileMapping column E, then compare values.
+6. Convert B-File date fields to the mapped query value's date representation and
+   amount fields to numeric values before writing/comparing them. Comparisons use
+   calendar dates and decimal amounts rather than formatted strings.
 
 ### What it produces
 
@@ -144,11 +147,13 @@ under a two-row header:
   column (`<field> vs <db_col>`).
 - **Row 3+** — exactly one row per parsed line. Multiple query results are narrowed
   by the claim and record keys; ambiguous or missing matches leave the query side blank.
+  Mapped date and amount values from the B-File are written as dates/numbers matching
+  the query result's type and cell format.
 
 After each ParsedBFile/Query pair there is a **Compare** column holding `Matched` or
-`Not Matched`: the two values are normalized (trimmed, case-insensitive; `None` -> empty)
-and compared. Only fields that have a mapped query column (non-blank column E) get a
-Compare column.
+`Not Matched`: mapped dates are compared by calendar date, amounts by decimal value,
+and other values by normalized text (trimmed, case-insensitive; `None` -> empty). Only
+fields that have a mapped query column (non-blank column E) get a Compare column.
 
 **By default every tab in `ParsedBFile.xlsx` is processed and written** (`--tabs ALL`).
 Use `--tabs F01` or a comma-separated list like `--tabs F01,F20,F25` to limit the run.
