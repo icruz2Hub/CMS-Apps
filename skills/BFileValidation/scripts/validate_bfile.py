@@ -47,6 +47,50 @@ MATCH_KEY_FIELDS = frozenset({
     "billinglegacyid", "billingprvdrnpi", "recid", "referenceclmid",
     "refclmlinenum", "refclaimcntlnum",
 })
+TAB_ADDITIONAL_MATCH_KEY_FIELDS = {
+    "F25": frozenset({"sgmtlinenum", "claimrelationaudit"}),
+    "F29": frozenset({"clmrelationtoaudit"}),
+    "F35": frozenset({"clmdgnscd", "clmrelationtoaudit"}),
+    "F38": frozenset({"clmrltcondcd", "clmrelationtoaudit"}),
+    "F39": frozenset({"clmrltocrnccd", "clmrelationtoaudit"}),
+    "F41": frozenset({"clmvalcd", "clmrelationtoaudit"}),
+    "F42": frozenset({"revcntrcd", "clmrelationtoaudit"}),
+    "F44": frozenset({"clmsrcipadmcd"}),
+    "F52": frozenset({"clmpoadgnsindcd", "clmrelationtoaudit"}),
+}
+TAB_IGNORED_MATCH_KEY_FIELDS = {
+    "F25": frozenset({"clmcntnum"}),
+    "F29": frozenset({"docclmcntlnum"}),
+    "F35": frozenset({"docclmcntlnum"}),
+    "F37": frozenset({"docclmcntlnum"}),
+    "F38": frozenset({"docclmcntlnum"}),
+    "F39": frozenset({"docclmcntlnum"}),
+    "F41": frozenset({"docclmcntlnum"}),
+    "F42": frozenset({"docclmcntlnum", "recid"}),
+    "F44": frozenset({"docclmcntlnum"}),
+    "F52": frozenset({"docclmcntlnum"}),
+}
+NUMERIC_MATCH_KEY_FIELDS = frozenset({
+    "claimlinenumber", "recid", "refclaimcntlnum", "refclmlinenum",
+})
+QUERY_COLUMN_ALIASES = {
+    "F42": {
+        "revcntortaf1lndcd": "revcntrotaf1indcd",
+        "revcntortaf2lndcd": "revcntrotaf2indcd",
+        "revcntrdcdcnsamt": "revcntrrdcdcnsamt",
+        "revcntrmsp1damt": "revcntrmsp1pdamt",
+        "revcntrmsp2damt": "revcntrmsp2pdamt",
+        "revctrhcpcscd1": "revctrhcpcscd",
+        "vulnerabilityreason": "vulnerabltyreason",
+    },
+    "F45": {
+        "refclaimcntlnum": "refclaimcntnum",
+    },
+    "F53": {
+        "nchpoadgnstlrindcd": "nchpoadgnsetlrindcd",
+        "clmpoadgnsindcd": "clmpoadgnseindcd",
+    },
+}
 MAP_COL_NAME = 0  # BFileMapping column A = field name
 MAP_COL_START = 1  # column B = start position (numeric on real layout rows)
 MAP_COL_DB = 4  # column E = matching query result column name
@@ -67,9 +111,22 @@ def norm_col(name: str) -> str:
     return name.rsplit(".", 1)[-1].strip().lower()
 
 
+def resolve_db_index(tab: str, name: str, db_index: dict[str, int]) -> int | None:
+    normalized = norm_col(name)
+    normalized = QUERY_COLUMN_ALIASES.get(tab, {}).get(normalized, normalized)
+    return db_index.get(normalized)
+
+
 def norm_value(value) -> str:
     """Normalize identifiers for matching parsed records across tabs."""
     return "" if value is None else str(value).strip().casefold()
+
+
+def norm_match_value(value, field: str) -> str:
+    normalized = norm_value(value)
+    if field.strip().lower() in NUMERIC_MATCH_KEY_FIELDS and normalized.isdigit():
+        return str(int(normalized))
+    return normalized
 
 
 def is_date_field(field: str) -> bool:
@@ -180,10 +237,16 @@ def select_db_result(
     candidates = results
 
     for field, db_col in mapping_pairs:
-        if field.strip().lower() not in MATCH_KEY_FIELDS or not db_col:
+        field_name = field.strip().lower()
+        if field_name in TAB_IGNORED_MATCH_KEY_FIELDS.get(tab, frozenset()):
+            continue
+        if (
+            field_name not in MATCH_KEY_FIELDS
+            and field_name not in TAB_ADDITIONAL_MATCH_KEY_FIELDS.get(tab, frozenset())
+        ) or not db_col:
             continue
         parsed_col = parsed_index.get(field)
-        db_col_index = db_index.get(norm_col(db_col))
+        db_col_index = resolve_db_index(tab, db_col, db_index)
         if parsed_col is None or db_col_index is None or parsed_col >= len(parsed_row):
             continue
         parsed_value = parsed_row[parsed_col]
@@ -192,7 +255,8 @@ def select_db_result(
         matching = [
             result for result in candidates
             if db_col_index < len(result)
-            and norm_value(result[db_col_index]) == norm_value(parsed_value)
+            and norm_match_value(result[db_col_index], field_name)
+            == norm_match_value(parsed_value, field_name)
         ]
         if matching:
             candidates = matching
@@ -430,11 +494,11 @@ def main() -> int:
             db_ref = None
             db_output_col = None
             if db_col:
-                db_ref = db_index.get(norm_col(db_col))
+                db_ref = resolve_db_index(tab, db_col, db_index)
                 db_output_col = len(plan)
                 plan.append(("Query", db_col, "db", db_ref))
                 plan.append(("Compare", f"{field} vs {db_col}", "cmp", (bfile_ref, db_ref, field)))
-                if norm_col(db_col) not in db_index:
+                if db_ref is None:
                     print(f"    ! {tab}: mapping DB column {db_col!r} not found in query result")
             if db_col and (is_date_field(field) or is_amount_field(field)):
                 bfile_value_formats[bfile_output_col] = (db_ref, db_output_col, field)

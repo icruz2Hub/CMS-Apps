@@ -111,7 +111,8 @@ C:\Automation\B-File\
   query result column it should sit next to (e.g. `lastname → DEBTOR_lname`,
   `clientaccid → ACCOUNT_clientacctid`). Column-E names are matched to the query's
   result columns case-insensitively. A blank column E means that field has no query
-  counterpart (it's shown on its own).
+  counterpart (it's shown on its own). Known query-column spelling variants in F42,
+  F45, and F53 are resolved to their mapped fields.
 - Credentials come from `.dsn.creds` (found by walking up from the script/CWD): keys
   `UID` and `PWD`. The DSN defaults to **`qca_ssl`** (an IBM Informix ODBC DSN).
 
@@ -128,6 +129,24 @@ C:\Automation\B-File\
 4. Match query results to the corresponding parsed row using its mapped claim and
    record keys. Write exactly one output row per parsed row; if there is no unique
    query-row match, leave the query side blank and report it.
+   Tabs that return multiple detail rows per debtor use these row discriminators:
+
+   | Tab | Additional row keys |
+   | --- | --- |
+   | F25 | `dcsclaimid`, `sgmtlinenum`, `claimrelationaudit` |
+   | F29 | `dcsclaimid`, `clmrelationtoaudit` |
+   | F35 | `dcsclaimid`, `clmdgnscd`, `recid`, `clmrelationtoaudit` |
+   | F37 | `dcsclaimid`, `recid` |
+   | F38 | `dcsclaimid`, `recid`, `clmrltcondcd`, `clmrelationtoaudit` |
+   | F39 | `dcsclaimid`, `recid`, `clmrltocrnccd`, `clmrelationtoaudit` |
+   | F41 | `dcsclaimid`, `recid`, `clmvalcd`, `clmrelationtoaudit` |
+   | F42 | `dcsclaimid`, `revcntrcd`, `clmrelationtoaudit` |
+   | F44 | `dcsclaimid`, `clmsrcipadmcd` |
+   | F52 | `dcsclaimid`, `recid`, `clmpoadgnsindcd`, `clmrelationtoaudit` |
+
+   Numeric `recid` and F45 line-number keys ignore zero-padding. `docclmcntlnum`
+   remains a compared value, but is excluded from row selection where it does not
+   reliably identify the corresponding query row.
 5. Write, per tab, each ParsedBFile column **side-by-side** with the query column named
    in BFileMapping column E, then compare values.
 6. Convert B-File date fields to the mapped query value's date representation and
