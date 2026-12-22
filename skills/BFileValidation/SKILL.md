@@ -1,0 +1,176 @@
+---
+name: BFileValidation
+description: Use to (1) parse a fixed-width RAC "B-File" text file into a structured Excel workbook using BFileMapping.xls, and (2) validate that parsed data against the qca_ssl database using BFileQuery.xls, writing ValidationResult.xlsx. Reads the one .txt file in C:\Automation\B-File, matches each line's first 3 characters (record type) to the same-named tab in BFileMapping.xls, slices each line into named fields (column A = name, B = start position, C = length), writes ParsedBFile.xlsx, then looks up debtorid per line and runs each tab's DB query to build ValidationResult.xlsx. Triggers on "BFileValidation", "parse the B-File", "parse B file", "BFileMapping", "validate the B-File", "BFileQuery", "ValidationResult".
+---
+
+# BFileValidation — parse and validate a fixed-width B-File
+
+This skill has two steps that run in order:
+
+1. **Parse** the fixed-width B-File `.txt` into `ParsedBFile.xlsx` (uses `BFileMapping.xls`).
+2. **Validate** `ParsedBFile.xlsx` against the `qca_ssl` database into `ValidationResult.xlsx`
+   (uses `BFileQuery.xls`).
+
+---
+
+## Step 1 — parse a fixed-width B-File into Excel
+
+Parse a fixed-width **B-File** `.txt` into a structured Excel workbook, driven by the
+column layout defined in **BFileMapping.xls**.
+
+## Layout it expects
+
+```
+C:\Automation\B-File\
+  <something>.txt        # exactly one .txt — the fixed-width data to parse
+  BFileMapping.xls       # the column-layout workbook (one tab per record type)
+```
+
+- **Each line** of the txt file begins with a **3-character record type** (e.g.
+  `F01`, `F20`, `F25`, `F42`).
+- **BFileMapping.xls has one tab per record type**, named exactly like those 3
+  characters. Each layout tab has a header row and then one row per field:
+  - **column A** = field **name** (used to name each parsed value)
+  - **column B** = **start position** (1-based column in the line)
+  - **column C** = field **length** (number of characters)
+  - (column D "End Position" is present but not needed — start + length is enough)
+- Non-layout tabs (notes / logic sheets like `Additional Logic`) are ignored
+  automatically: they have no rows whose B and C columns are numeric.
+
+## What it produces
+
+`C:\Automation\B-File\ParsedBFile.xlsx` — **one sheet per record type** found in the
+txt. Each sheet's header row is the field names (column A) from that tab, and each
+subsequent row is one parsed line, sliced `line[start-1 : start-1+length]` with
+trailing spaces stripped.
+
+> Output is `.xlsx` (written with `openpyxl`; `.xls` writing is deprecated). It
+> opens in Excel exactly like an `.xls`. The name is `ParsedBFile.xlsx`.
+
+## How to run
+
+Requires `openpyxl` and `xlrd`. Install once if needed:
+
+```
+py.exe -m pip install openpyxl xlrd
+```
+
+Then, from the project root:
+
+```
+py.exe .claude/skills/BFileValidation/scripts/parse_bfile.py
+```
+
+Defaults to `C:\Automation\B-File` for the txt, the mapping, and the output. To
+point elsewhere:
+
+```
+py.exe .claude/skills/BFileValidation/scripts/parse_bfile.py ^
+  --folder "C:\Automation\B-File" ^
+  --txt "C:\path\to\data.txt" ^
+  --mapping "C:\path\to\BFileMapping.xls" ^
+  --out "C:\path\to\ParsedBFile.xlsx"
+```
+
+## After running — report to the user
+
+- Confirm the output path and the per-record-type row/field counts printed by the
+  script.
+- **Surface any warning** about record types in the txt that had no matching tab
+  (those lines are skipped, not parsed).
+- If the folder has zero or more than one `.txt` file, the script errors out — tell
+  the user which files it found.
+
+## Step 1 notes
+
+- Start positions in the mapping are **1-based** (they are converted to 0-based
+  slices internally).
+- The parser is faithful to the mapping: if a field looks wrong, check the tab's
+  start/length values in `BFileMapping.xls`, not the parser.
+
+---
+
+## Step 2 — validate ParsedBFile against qca_ssl
+
+Uses `scripts/validate_bfile.py` to check the parsed data against the database.
+
+### Layout it expects
+
+```
+C:\Automation\B-File\
+  ParsedBFile.xlsx       # produced by step 1
+  BFileQuery.xls         # one tab per record type; cell A1 = a SQL query with a '?'
+  BFileMapping.xls       # column A = ParsedBFile field, column E = matching query column
+```
+
+- **BFileQuery.xls** has tabs named like the ParsedBFile tabs (`F01`, `F20`, …). Cell
+  **A1** of each tab holds one SQL query whose single `?` is a `debtorid` bind param.
+- **BFileMapping.xls column E ("DB")** pairs each ParsedBFile field (column A) with the
+  query result column it should sit next to (e.g. `lastname → DEBTOR_lname`,
+  `clientaccid → ACCOUNT_clientacctid`). Column-E names are matched to the query's
+  result columns case-insensitively. A blank column E means that field has no query
+  counterpart (it's shown on its own).
+- Credentials come from `.dsn.creds` (found by walking up from the script/CWD): keys
+  `UID` and `PWD`. The DSN defaults to **`qca_ssl`** (an IBM Informix ODBC DSN).
+
+### What it does (per the spec)
+
+1. For **each line** of ParsedBFile, read **column K** and run
+   `select debtorid from account where clientaccountid = ?` with that value.
+   **If nothing is found, the debtorid is left blank** (and the DB side stays blank).
+2. Look up that line's tab in BFileQuery, replace the `?` with the debtorid, run it.
+3. Write, per tab, each ParsedBFile column **side-by-side** with the query column named
+   in BFileMapping column E, then compare values.
+
+### What it produces
+
+`C:\Automation\B-File\ValidationResult.xlsx` — one sheet per validated tab. Columns are
+laid out so each ParsedBFile field is immediately followed by its mapped query column,
+under a two-row header:
+
+- **Row 1** — the source of each column: `Lookup` (the `debtorid`), `ParsedBFile`, or
+  `Query`.
+- **Row 2** — the actual column names: `debtorid`, then for each mapped field the
+  ParsedBFile field name, the BFileMapping-column-E query column name, and a `Compare`
+  column (`<field> vs <db_col>`).
+- **Row 3+** — one row per parsed line. If a debtorid query returns multiple rows, the
+  parsed values are repeated on each result line. Anything not found is blank.
+
+After each ParsedBFile/Query pair there is a **Compare** column holding `Matched` or
+`Not Matched`: the two values are normalized (trimmed, case-insensitive; `None` -> empty)
+and compared. Only fields that have a mapped query column (non-blank column E) get a
+Compare column.
+
+**By default every tab in `ParsedBFile.xlsx` is processed and written** (`--tabs ALL`).
+Use `--tabs F01` or a comma-separated list like `--tabs F01,F20,F25` to limit the run.
+
+### How to run
+
+Requires `pyodbc`, `openpyxl`, `xlrd` (`py.exe -m pip install pyodbc openpyxl xlrd`).
+
+```
+py.exe .claude/skills/BFileValidation/scripts/validate_bfile.py
+```
+
+The default run processes all parsed tabs through the last sheet and writes their
+results as separate sheets in `ValidationResult.xlsx`.
+
+Override defaults with `--folder`, `--parsed`, `--query`, `--mapping`, `--out`,
+`--dsn`, `--tabs`, `--creds`.
+
+### IMPORTANT — column K only carries clientaccid in F01
+
+In the sample B-File, **column K is a `clientaccountid` only in the `F01` tab**; in
+other tabs column K is a different field (e.g. `datecured`, `beneidcd`). Run literally
+per the spec, those non-`F01` values won't match a `clientaccountid`, so their debtorid
+(and DB side) come back blank. That is expected and accepted ("if not found, leave
+blank"). If instead the intent is to derive the debtorid **once from F01** and reuse it
+for every tab, ask before changing the lookup behavior. The all-tab default does not
+change how debtorids are derived.
+
+### After running — report to the user
+
+- Confirm the output path and the per-tab "N/M rows matched a DB result" counts.
+- Report **how many debtorid lookups returned a value**. If it's 0, the accounts in
+  this B-File aren't in the target DB (or need id transformation / a different DSN) —
+  say so plainly rather than implying validation passed.
