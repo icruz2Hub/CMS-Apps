@@ -104,7 +104,9 @@ C:\Automation\B-File\
 ```
 
 - **BFileQuery.xls** has tabs named like the ParsedBFile tabs (`F01`, `F20`, …). Cell
-  **A1** of each tab holds one SQL query whose single `?` is a `debtorid` bind param.
+  **A1** of each tab holds one SQL query with a single `?` bind parameter. F01 uses
+  the debtorid found from column K; F20 and the listed claim tabs get a debtorid
+  by looking up `claimkey` as `loan.clientloanreferid`.
 - **BFileMapping.xls column E ("DB")** pairs each ParsedBFile field (column A) with the
   query result column it should sit next to (e.g. `lastname → DEBTOR_lname`,
   `clientaccid → ACCOUNT_clientacctid`). Column-E names are matched to the query's
@@ -115,11 +117,18 @@ C:\Automation\B-File\
 
 ### What it does (per the spec)
 
-1. For **each line** of ParsedBFile, read **column K** and run
+1. For F01 and any tab outside the claim-tab list, read **column K** and run
    `select debtorid from account where clientaccountid = ?` with that value.
-   **If nothing is found, the debtorid is left blank** (and the DB side stays blank).
-2. Look up that line's tab in BFileQuery, replace the `?` with the debtorid, run it.
-3. Write, per tab, each ParsedBFile column **side-by-side** with the query column named
+2. For each present tab in `F20, F25, F26, F27, F29, F30, F31, F32, F33, F34,
+   F35, F36, F37, F38, F39, F40, F41, F42, F43, F44, F45, F50, F51, F52, F53`,
+   look up each row's `claimkey` as `clientloanreferid` in the `loan` table.
+3. Replace that row's BFileQuery `?` with the resulting `debtorid`. If the row has
+   no `claimkey` or the lookup finds no debtorid, the query is skipped and its DB
+   side stays blank. The F20 query filters on `l.debtorid = ?`.
+4. Match query results to the corresponding parsed row using its mapped claim and
+   record keys. Write exactly one output row per parsed row; if there is no unique
+   query-row match, leave the query side blank and report it.
+5. Write, per tab, each ParsedBFile column **side-by-side** with the query column named
    in BFileMapping column E, then compare values.
 
 ### What it produces
@@ -133,8 +142,8 @@ under a two-row header:
 - **Row 2** — the actual column names: `debtorid`, then for each mapped field the
   ParsedBFile field name, the BFileMapping-column-E query column name, and a `Compare`
   column (`<field> vs <db_col>`).
-- **Row 3+** — one row per parsed line. If a debtorid query returns multiple rows, the
-  parsed values are repeated on each result line. Anything not found is blank.
+- **Row 3+** — exactly one row per parsed line. Multiple query results are narrowed
+  by the claim and record keys; ambiguous or missing matches leave the query side blank.
 
 After each ParsedBFile/Query pair there is a **Compare** column holding `Matched` or
 `Not Matched`: the two values are normalized (trimmed, case-insensitive; `None` -> empty)
@@ -158,19 +167,16 @@ results as separate sheets in `ValidationResult.xlsx`.
 Override defaults with `--folder`, `--parsed`, `--query`, `--mapping`, `--out`,
 `--dsn`, `--tabs`, `--creds`.
 
-### IMPORTANT — column K only carries clientaccid in F01
+### Claim-tab debtorid lookup
 
-In the sample B-File, **column K is a `clientaccountid` only in the `F01` tab**; in
-other tabs column K is a different field (e.g. `datecured`, `beneidcd`). Run literally
-per the spec, those non-`F01` values won't match a `clientaccountid`, so their debtorid
-(and DB side) come back blank. That is expected and accepted ("if not found, leave
-blank"). If instead the intent is to derive the debtorid **once from F01** and reuse it
-for every tab, ask before changing the lookup behavior. The all-tab default does not
-change how debtorids are derived.
+For F20 and the listed claim tabs, each row's `claimkey` is the
+`loan.clientloanreferid` value. The validator looks up that value in the `loan` table
+to get the row's `debtorid`, then passes that debtorid to the tab's BFileQuery. F20's
+BFileQuery filters on `l.debtorid = ?`.
 
 ### After running — report to the user
 
-- Confirm the output path and the per-tab "N/M rows matched a DB result" counts.
-- Report **how many debtorid lookups returned a value**. If it's 0, the accounts in
-  this B-File aren't in the target DB (or need id transformation / a different DSN) —
-  say so plainly rather than implying validation passed.
+- Confirm the output path and the per-tab "N/M rows matched a unique DB result" counts.
+- Report **how many debtorid lookups returned a value**. If it's 0, the account/claim
+  identifiers in this B-File were not found in the target DB (or need a different
+  identifier/DSN); say so plainly rather than implying validation passed.

@@ -34,11 +34,23 @@ OUTPUT_NAME = "ValidationResult.xlsx"
 DEFAULT_DSN = "qca_ssl"
 DEFAULT_TABS = "ALL"  # validate every ParsedBFile tab unless a subset is requested
 COL_K = 10  # column K, 0-based
+CLAIMKEY_TABS = frozenset({
+    "F20", "F25", "F26", "F27", "F29", "F30", "F31", "F32", "F33",
+    "F34", "F35", "F36", "F37", "F38", "F39", "F40", "F41", "F42",
+    "F43", "F44", "F45", "F50", "F51", "F52", "F53",
+})
+MATCH_KEY_FIELDS = frozenset({
+    "claimkey", "claimlinenumber", "clientaccid", "clmcntnum", "dcsclaimid",
+    "docclmcntnum", "docclmcntlnum", "providerid", "providernpi",
+    "billinglegacyid", "billingprvdrnpi", "recid", "referenceclmid",
+    "refclmlinenum", "refclaimcntlnum",
+})
 MAP_COL_NAME = 0  # BFileMapping column A = field name
 MAP_COL_START = 1  # column B = start position (numeric on real layout rows)
 MAP_COL_DB = 4  # column E = matching query result column name
 
 ACCOUNT_SQL = "select debtorid from account where clientaccountid = ?"
+LOAN_DEBTOR_SQL = "select debtorid from loan where clientloanreferid = ?"
 DUMMY_DEBTORID = "-999999999"  # returns 0 rows but lets us read DB column names
 
 
@@ -51,6 +63,54 @@ def norm_col(name: str) -> str:
     them pair up; unprefixed names are unaffected.
     """
     return name.rsplit(".", 1)[-1].strip().lower()
+
+
+def norm_value(value) -> str:
+    """Normalize identifiers for matching parsed records across tabs."""
+    return "" if value is None else str(value).strip().casefold()
+
+
+def select_db_result(
+    results: list[tuple],
+    parsed_row: tuple,
+    parsed_index: dict[str, int],
+    db_index: dict[str, int],
+    mapping_pairs: list[tuple[str, str]],
+    tab: str,
+) -> tuple[tuple | None, str]:
+    """Select one query row by claim and record keys, or report why it is not unique."""
+    if not results:
+        return None, "no-key-match"
+    if tab not in CLAIMKEY_TABS and len(results) == 1:
+        return results[0], ""
+
+    candidates = results
+
+    for field, db_col in mapping_pairs:
+        if field.strip().lower() not in MATCH_KEY_FIELDS or not db_col:
+            continue
+        parsed_col = parsed_index.get(field)
+        db_col_index = db_index.get(norm_col(db_col))
+        if parsed_col is None or db_col_index is None or parsed_col >= len(parsed_row):
+            continue
+        parsed_value = parsed_row[parsed_col]
+        if parsed_value in (None, ""):
+            continue
+        matching = [
+            result for result in candidates
+            if db_col_index < len(result)
+            and norm_value(result[db_col_index]) == norm_value(parsed_value)
+        ]
+        if matching:
+            candidates = matching
+            if len(candidates) == 1:
+                return candidates[0], ""
+        elif len(candidates) == 1:
+            return None, "no-key-match"
+
+    if len(candidates) == 1:
+        return candidates[0], ""
+    return None, "ambiguous" if candidates else "no-key-match"
 
 
 def values_match(bfile_val, db_val) -> str:
@@ -182,7 +242,8 @@ def main() -> int:
     out_wb.remove(out_wb.active)
 
     debtor_cache: dict[str, str] = {}       # clientaccid -> debtorid ('' if none)
-    result_cache: dict[tuple[str, str], list[tuple]] = {}  # (tab, debtorid) -> rows
+    loan_debtor_cache: dict[str, str] = {}   # clientloanreferid -> debtorid ('' if none)
+    result_cache: dict[tuple[str, str], list[tuple]] = {}  # (tab, query parameter) -> rows
     lookups_hit = 0
 
     def lookup_debtorid(clientaccid: str) -> str:
@@ -200,6 +261,25 @@ def main() -> int:
             print(f"    ! debtorid lookup failed for {key!r}: {str(e)[:120]}")
             val = ""
         debtor_cache[key] = val
+        if val:
+            lookups_hit += 1
+        return val
+
+    def lookup_debtorid_by_clientloanreferid(clientloanreferid: object) -> str:
+        nonlocal lookups_hit
+        key = str(clientloanreferid).strip()
+        if not key:
+            return ""
+        if key in loan_debtor_cache:
+            return loan_debtor_cache[key]
+        try:
+            cur.execute(LOAN_DEBTOR_SQL, key)
+            row = cur.fetchone()
+            val = str(row[0]) if row and row[0] is not None else ""
+        except Exception as e:  # noqa: BLE001
+            print(f"    ! clientloanreferid debtorid lookup failed: {str(e)[:120]}")
+            val = ""
+        loan_debtor_cache[key] = val
         if val:
             lookups_hit += 1
         return val
@@ -225,6 +305,9 @@ def main() -> int:
         parsed_header = [str(c).strip() if c is not None else "" for c in rows[0]]
         pindex = {name: i for i, name in enumerate(parsed_header)}
         data_rows = rows[1:]
+        claimkey_index = pindex.get("claimkey")
+        if tab in CLAIMKEY_TABS and claimkey_index is None:
+            print(f"    ! {tab}: missing claimkey field; debtorid lookup and query skipped")
 
         query = queries.get(tab)
         result_cols = db_columns(cur, query) if query else []
@@ -256,50 +339,83 @@ def main() -> int:
             cell.font = Font(bold=True)
 
         matched = 0
+        missing_claimkey_debtorids = 0
+        unmatched_query_rows = 0
+        ambiguous_query_rows = 0
         for row in data_rows:
-            clientaccid = row[COL_K] if len(row) > COL_K else None
-            debtorid = lookup_debtorid(clientaccid) if clientaccid not in (None, "") else ""
+            if tab in CLAIMKEY_TABS:
+                claimkey = row[claimkey_index] if claimkey_index is not None and claimkey_index < len(row) else None
+                debtorid = lookup_debtorid_by_clientloanreferid(claimkey) if claimkey not in (None, "") else ""
+                if not debtorid:
+                    missing_claimkey_debtorids += 1
+                query_param = debtorid
+            else:
+                clientaccid = row[COL_K] if len(row) > COL_K else None
+                debtorid = lookup_debtorid(clientaccid) if clientaccid not in (None, "") else ""
+                query_param = debtorid
 
             db_result: list[tuple] = []
-            if query and debtorid:
-                ck = (tab, debtorid)
+            if query and query_param not in (None, ""):
+                ck = (tab, str(query_param).strip())
                 if ck in result_cache:
                     db_result = result_cache[ck]
                 else:
                     try:
-                        cur.execute(query, debtorid)
+                        cur.execute(query, query_param)
                         db_result = cur.fetchall()
                     except Exception as e:  # noqa: BLE001
-                        print(f"    ! {tab} query failed for debtorid={debtorid}: {str(e)[:120]}")
+                        print(f"    ! {tab} query failed: {str(e)[:120]}")
                         db_result = []
                     result_cache[ck] = db_result
-            if db_result:
-                matched += 1
+            selected_result = None
+            if query and query_param not in (None, ""):
+                selection_pairs = pairs
+                if tab == "F20":
+                    selection_pairs = [("claimkey", "LOAN_clientloanreferid"), *pairs]
+                selected_result, selection_status = select_db_result(
+                    db_result,
+                    row,
+                    pindex,
+                    db_index,
+                    selection_pairs,
+                    tab,
+                )
+                if selected_result is not None:
+                    matched += 1
+                elif selection_status == "ambiguous":
+                    ambiguous_query_rows += 1
+                else:
+                    unmatched_query_rows += 1
 
-            for res in (db_result or [None]):
-                def bfile_value(ref):
-                    return row[ref] if (ref is not None and ref < len(row)) else None
+            def bfile_value(ref):
+                return row[ref] if (ref is not None and ref < len(row)) else None
 
-                def db_value(ref):
-                    if res is not None and ref is not None and ref < len(res):
-                        return res[ref]
-                    return None
+            def db_value(ref):
+                if selected_result is not None and ref is not None and ref < len(selected_result):
+                    return selected_result[ref]
+                return None
 
-                out_row = []
-                for _src, _name, kind, ref in plan:
-                    if kind == "debtorid":
-                        out_row.append(debtorid)
-                    elif kind == "bfile":
-                        out_row.append(bfile_value(ref))
-                    elif kind == "db":
-                        out_row.append(db_value(ref))
-                    else:  # cmp
-                        b_ref, d_ref = ref
-                        out_row.append(values_match(bfile_value(b_ref), db_value(d_ref)))
-                ws_out.append(out_row)
+            out_row = []
+            for _src, _name, kind, ref in plan:
+                if kind == "debtorid":
+                    out_row.append(debtorid)
+                elif kind == "bfile":
+                    out_row.append(bfile_value(ref))
+                elif kind == "db":
+                    out_row.append(db_value(ref))
+                else:  # cmp
+                    b_ref, d_ref = ref
+                    out_row.append(values_match(bfile_value(b_ref), db_value(d_ref)))
+            ws_out.append(out_row)
 
-        note = "no query tab" if not query else f"{matched}/{len(data_rows)} rows matched a DB result"
+        note = "no query tab" if not query else f"{matched}/{len(data_rows)} rows matched a unique DB result"
         print(f"  {tab}: {len(data_rows)} parsed rows, {len(pairs)} mapped fields -> {note}")
+        if missing_claimkey_debtorids:
+            print(f"    ! {tab}: {missing_claimkey_debtorids} rows had no debtorid for claimkey")
+        if unmatched_query_rows:
+            print(f"    ! {tab}: {unmatched_query_rows} rows had no unique query result matching their record keys")
+        if ambiguous_query_rows:
+            print(f"    ! {tab}: {ambiguous_query_rows} rows had multiple query results matching their record keys")
 
     cn.close()
     out_wb.save(out_path)
