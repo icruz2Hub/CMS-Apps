@@ -1,5 +1,5 @@
 ---
-name: BFileValidation
+name: ORGBFileValidation
 description: Use to (1) parse a fixed-width RAC "B-File" text file into a structured Excel workbook using BFileMapping.xls, and (2) validate that parsed data against the qca_ssl database using BFileQuery.xls, writing ValidationResult.xlsx. Reads the one .txt file in C:\Automation\B-File, matches each line's first 3 characters (record type) to the same-named tab in BFileMapping.xls, slices each line into named fields (column A = name, B = start position, C = length), writes ParsedBFile.xlsx, then looks up debtorid per line and runs each tab's DB query to build ValidationResult.xlsx. Triggers on "BFileValidation", "parse the B-File", "parse B file", "BFileMapping", "validate the B-File", "BFileQuery", "ValidationResult".
 ---
 

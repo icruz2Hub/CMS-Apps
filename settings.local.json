@@ -130,5 +130,12 @@
       "c:\\Applications\\CLAUDE-AI\\RACCASEGEN\\.claude\\skills\\CMSTDL",
       "c:\\Applications\\CLAUDE-AI\\RACCASEGEN"
     ]
+  },
+  "skillOverrides": {
+    "ORGBFileValidation": "off",
+    "example-skill": "off",
+    "generate-case": "off",
+    "run-tests": "off",
+    "validate-data": "off"
   }
 }
