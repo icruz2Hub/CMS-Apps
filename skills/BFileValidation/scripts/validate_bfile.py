@@ -56,6 +56,7 @@ TAB_ADDITIONAL_MATCH_KEY_FIELDS = {
     "F41": frozenset({"clmvalcd", "clmrelationtoaudit"}),
     "F42": frozenset({"revcntrcd", "clmrelationtoaudit"}),
     "F44": frozenset({"clmsrcipadmcd"}),
+    "F51": frozenset({"clmrelationtoaudit"}),
     "F52": frozenset({"clmpoadgnsindcd", "clmrelationtoaudit"}),
 }
 TAB_IGNORED_MATCH_KEY_FIELDS = {
@@ -286,6 +287,12 @@ def values_match(bfile_val, db_val, field: str = "") -> str:
         b = parse_amount_value(db_val)
         if a is not None and b is not None:
             return "Matched" if a == b else "Not Matched"
+    elif field.strip().lower() in NUMERIC_MATCH_KEY_FIELDS:
+        return (
+            "Matched"
+            if norm_match_value(bfile_val, field) == norm_match_value(db_val, field)
+            else "Not Matched"
+        )
     a = "" if bfile_val is None else str(bfile_val).strip()
     b = "" if db_val is None else str(db_val).strip()
     return "Matched" if a.casefold() == b.casefold() else "Not Matched"

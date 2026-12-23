@@ -142,11 +142,12 @@ C:\Automation\B-File\
    | F41 | `dcsclaimid`, `recid`, `clmvalcd`, `clmrelationtoaudit` |
    | F42 | `dcsclaimid`, `revcntrcd`, `clmrelationtoaudit` |
    | F44 | `dcsclaimid`, `clmsrcipadmcd` |
+   | F51 | `dcsclaimid`, `docclmcntlnum`, `clmrelationtoaudit` |
    | F52 | `dcsclaimid`, `recid`, `clmpoadgnsindcd`, `clmrelationtoaudit` |
 
-   Numeric `recid` and F45 line-number keys ignore zero-padding. `docclmcntlnum`
-   remains a compared value, but is excluded from row selection where it does not
-   reliably identify the corresponding query row.
+   Numeric `recid` and line-number values are compared without zero-padding.
+   `docclmcntlnum` remains a compared value, but is excluded from row selection where
+   it does not reliably identify the corresponding query row.
 5. Write, per tab, each ParsedBFile column **side-by-side** with the query column named
    in BFileMapping column E, then compare values.
 6. Convert B-File date fields to the mapped query value's date representation and
