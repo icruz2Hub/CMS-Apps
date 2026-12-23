@@ -139,6 +139,7 @@ C:\Automation\B-File\
    | F37 | `dcsclaimid`, `recid` |
    | F38 | `dcsclaimid`, `recid`, `clmrltcondcd`, `clmrelationtoaudit` |
    | F39 | `dcsclaimid`, `recid`, `clmrltocrnccd`, `clmrelationtoaudit` |
+   | F40 | `dcsclaimid`, `docclmcntlnum`, `recid`, `clmrelationtoaudit` |
    | F41 | `dcsclaimid`, `recid`, `clmvalcd`, `clmrelationtoaudit` |
    | F42 | `dcsclaimid`, `revcntrcd`, `clmrelationtoaudit` |
    | F44 | `dcsclaimid`, `clmsrcipadmcd` |

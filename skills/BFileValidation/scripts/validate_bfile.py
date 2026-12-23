@@ -56,6 +56,7 @@ TAB_ADDITIONAL_MATCH_KEY_FIELDS = {
     "F41": frozenset({"clmvalcd", "clmrelationtoaudit"}),
     "F42": frozenset({"revcntrcd", "clmrelationtoaudit"}),
     "F44": frozenset({"clmsrcipadmcd"}),
+    "F40": frozenset({"clmrelationtoaudit"}),
     "F51": frozenset({"clmrelationtoaudit"}),
     "F52": frozenset({"clmpoadgnsindcd", "clmrelationtoaudit"}),
 }
